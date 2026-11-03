@@ -28,18 +28,46 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-MIN_PYTHON = (3, 11)
+MIN_PYTHON = (3, 9)
 if sys.version_info < MIN_PYTHON:
     sys.exit(f"leash: needs Python {'.'.join(map(str, MIN_PYTHON))}+ "
              f"(found {sys.version.split()[0]} at {sys.executable})")
 
-# Imported only after the version check: tomllib is new in 3.11
-import tomllib
+try:
+    import tomllib  # new in 3.11
+except ImportError:
+    tomllib = None
+
+# One `KEY = <int>` or `KEY = "<string>"` per line, optionally followed by a
+# comment; blank and comment-only lines match with no key.
+_FLAT_TOML_LINE = re.compile(
+    r'\s*(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+|"[^"\\]*")\s*)?(?:#.*)?')
+
+
+def parse_flat_toml(text: str) -> dict:
+    """Parse the subset of TOML that config.toml uses, for Pythons without
+    tomllib (< 3.11). Anything else is a ValueError, so a setting that only
+    tomllib understands fails loudly instead of being misread."""
+    config = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        m = _FLAT_TOML_LINE.fullmatch(line)
+        if not m:
+            raise ValueError(f'line {n}: only KEY = <int> or KEY = "<string>" '
+                             f"is supported without tomllib (Python < 3.11)")
+        key, value = m.groups()
+        if key is None:
+            continue
+        if key in config:
+            raise ValueError(f"line {n}: duplicate key {key}")
+        config[key] = value[1:-1] if value.startswith('"') else int(value)
+    return config
+
 
 # leash's settings, read from config.toml next to this script
 CONFIG_PATH = Path(__file__).resolve().parent / "config.toml"
 try:
-    _config = tomllib.loads(CONFIG_PATH.read_text())
+    _text = CONFIG_PATH.read_text()
+    _config = tomllib.loads(_text) if tomllib else parse_flat_toml(_text)
 except (OSError, ValueError) as e:  # tomllib.TOMLDecodeError is a ValueError
     sys.exit(f"leash: can't read {CONFIG_PATH}: {e}")
 

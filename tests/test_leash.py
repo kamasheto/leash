@@ -21,6 +21,33 @@ import leash
 pytestmark = pytest.mark.usefixtures("nono_cfg", "fake_nono")
 
 
+# --- parse_flat_toml (config.toml without tomllib) ----------------------------
+
+@pytest.mark.skipif(leash.tomllib is None, reason="needs tomllib (Python 3.11+)")
+def test_flat_toml_reads_config_like_tomllib():
+    text = leash.CONFIG_PATH.read_text()
+    assert leash.parse_flat_toml(text) == leash.tomllib.loads(text)
+
+
+def test_flat_toml_values():
+    text = '# c\n\nA = 14  # days\nB = "x # y"\nC=-1\nD = ""\n'
+    assert leash.parse_flat_toml(text) == {"A": 14, "B": "x # y", "C": -1, "D": ""}
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("A = 1.5\n", id="float"),
+    pytest.param("A = true\n", id="bool"),
+    pytest.param("A = 'x'\n", id="literal-string"),
+    pytest.param('A = "x\\"y"\n', id="escape"),
+    pytest.param("[section]\n", id="table"),
+    pytest.param("A = [1]\n", id="array"),
+    pytest.param("A = 1\nA = 2\n", id="duplicate"),
+])
+def test_flat_toml_rejects_unsupported(text):
+    with pytest.raises(ValueError):
+        leash.parse_flat_toml(text)
+
+
 # --- compute_deny_paths ------------------------------------------------------
 
 def test_no_leash_file_denies_nothing(project):

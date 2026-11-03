@@ -13,7 +13,7 @@ leash runs `claude`, `codex` and friends inside a [nono](https://nono.sh) sandbo
 
 ## Install
 
-You'll need Python 3.11+ and git. Then:
+You'll need Python 3.9+ and git. Then:
 
 ```sh
 curl -fsSL https://kamasheto.dev/install-leash | bash

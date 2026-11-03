@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python: ["3.11"]
+        python: ["3.9", "3.11"]
     runs-on: ${{ matrix.os }}
     steps:
       # leash borrows its own checkout as a git engine, so this must be a real
@@ -21,8 +21,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv run --locked python -m py_compile leash.py
-      - run: uv run --locked python -c 'import tomllib; tomllib.load(open("config.toml", "rb"))'
-      # leash.py's MIN_PYTHON check only works if an older python3 can still parse
-      # the file, so it must stay free of syntax newer than 3.9.
-      - run: uv run --no-project --python 3.9 python -m py_compile leash.py
+      # config.toml must stay valid TOML for tomllib (3.11+); on 3.9 the tests
+      # check leash's fallback parser instead (parse_flat_toml).
+      - if: matrix.python != '3.9'
+        run: uv run --locked python -c 'import tomllib; tomllib.load(open("config.toml", "rb"))'
       - run: uv run --locked pytest

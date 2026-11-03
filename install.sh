@@ -60,9 +60,9 @@ main() {
 
     command -v git >/dev/null || die "git is required but not found in PATH."
     ok "git $(git --version | awk '{print $3}')"
-    command -v python3 >/dev/null || die "python3 (3.11+) is required but not found in PATH."
-    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
-        die "leash needs Python 3.11+, but python3 is $(python3 -V 2>&1 | awk '{print $2}')."
+    command -v python3 >/dev/null || die "python3 (3.9+) is required but not found in PATH."
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
+        die "leash needs Python 3.9+, but python3 is $(python3 -V 2>&1 | awk '{print $2}')."
     ok "python $(python3 -V 2>&1 | awk '{print $2}')"
     echo
     if [ -z "$verbose" ]; then
