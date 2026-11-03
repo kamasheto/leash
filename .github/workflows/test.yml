@@ -21,8 +21,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv run --locked python -m py_compile leash.py
-      # config.toml must stay valid TOML for tomllib (3.11+); on 3.9 the tests
-      # check leash's fallback parser instead (parse_flat_toml).
-      - if: matrix.python != '3.9'
-        run: uv run --locked python -c 'import tomllib; tomllib.load(open("config.toml", "rb"))'
       - run: uv run --locked pytest

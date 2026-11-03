@@ -100,7 +100,7 @@ Everything else under `.leash-agents/` is generated and safe to delete. leash ad
 
 ## Configuration
 
-`config.toml` contains configuration options. Changing anything there rebuilds each project's profile on its next run.
+The settings are constants at the top of `leash.py`.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -111,7 +111,7 @@ Everything else under `.leash-agents/` is generated and safe to delete. leash ad
 
 ## Contributing
 
-Issues and PRs are welcome. leash is stdlib-only Python, `leash.py` plus its settings in `config.toml`, and I'd like to keep it that way: no third-party packages, and no external tools beyond nono and git.
+Issues and PRs are welcome. leash is a single stdlib-only Python script, `leash.py`, and I'd like to keep it that way: no third-party packages, and no external tools beyond nono and git.
 
 Run the tests with [uv](https://docs.astral.sh/uv/):
 
