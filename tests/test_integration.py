@@ -229,3 +229,13 @@ def test_llm_apis_are_reachable(repo, host, with_net):
                          ids=["default", "with-net"])
 def test_other_hosts_only_with_net(repo, host, with_net, verdict):
     assert host_verdict(build(repo, with_net=with_net), host) == verdict
+
+
+def test_codex_reaches_chatgpt(repo):
+    # codex signed in with a ChatGPT account needs chatgpt.com; other tools don't get it.
+    base = leash.base_profile("codex")
+    if not profile_exists(base):
+        pytest.skip(f"nono profile '{base}' is not installed")
+    assert host_verdict(build(repo, tool="codex"), "chatgpt.com") == "ALLOWED"
+    assert host_verdict(build(repo, tool="codex"), "example.com") == "DENIED"
+    assert host_verdict(build(repo), "chatgpt.com") == "DENIED"

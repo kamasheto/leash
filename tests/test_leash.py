@@ -82,6 +82,14 @@ def test_network_filtered_unless_with_net(project):
     assert "network" not in project.profile(with_net=True)
 
 
+def test_codex_gets_its_extra_domains(project):
+    assert project.profile(tool="codex")["network"] == {
+        "network_profile": leash.NET_PROFILE,
+        "allow_domain": leash.NET_ALLOW_DOMAINS["codex"],
+    }
+    assert "network" not in project.profile(tool="codex", with_net=True)
+
+
 def test_profile_metadata(project):
     profile = project.profile(tool="codex")
     assert profile["extends"] == "nolabs-ai/codex"
@@ -296,6 +304,15 @@ def test_runs_tool_through_nono_and_passes_args(project, run_main, fake_nono):
     assert run[0].endswith("-- claude --with-git -p 'hi there'")
     profile = json.loads(project.paths().profile_path.read_text())
     assert "command_policies" in profile
+
+
+def test_codex_gets_its_sandbox_turned_off(project, run_main, fake_nono, monkeypatch):
+    monkeypatch.setattr(leash, "require_cmd", lambda cmd: None)
+    code, _, _ = run_main("codex", "-m", "o3")
+    assert code == 0
+    run = [c for c in fake_nono.calls if c.startswith("nono run ")]
+    assert run[0].endswith(
+        "-- codex --no-daemon --sandbox danger-full-access --ask-for-approval on-request -m o3")
 
 
 def test_with_git_flag_before_tool(project, run_main):

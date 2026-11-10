@@ -54,6 +54,11 @@ STATE_DIR = ".leash-agents"
 # would also cut the agent off from its own API.
 NET_PROFILE = "minimal"
 
+# Extra hosts each tool needs on top of NET_PROFILE (added as
+# network.allow_domain, so --with-net makes them moot). codex signed in with a
+# ChatGPT account talks to chatgpt.com, not api.openai.com.
+NET_ALLOW_DOMAINS = {"codex": ["chatgpt.com"]}
+
 # Repo-relative paths denied in every generated profile, regardless of .leash
 # or .leash-agents/<tool>.extra.json - no absorbed grant can re-open them:
 #   .leash / .leash-agents  so the agent can't read or rewrite its own rules
@@ -211,6 +216,14 @@ def base_profile(tool: str) -> str:
     an installed pack by its full <namespace>/<name>; a bare name matches
     built-in and user profiles only."""
     return NONO_PACKS.get(tool, tool)
+
+
+# Arguments leash puts right after the tool name, before the user's own. nono
+# is the sandbox, so codex's own sandbox and daemon are turned off (they can't
+# work inside nono anyway); codex still asks before acting when it sees fit.
+TOOL_ARGS = {
+    "codex": ["--no-daemon", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request"],
+}
 
 
 def step_prompt(question: str) -> str:
@@ -676,6 +689,8 @@ def build_profile(p: Paths) -> None:
         profile["command_policies"] = GIT_COMMAND_POLICY
     if not p.with_net:
         profile["network"] = {"network_profile": NET_PROFILE}
+        if NET_ALLOW_DOMAINS.get(p.tool):
+            profile["network"]["allow_domain"] = NET_ALLOW_DOMAINS[p.tool]
     filesystem = {"deny": deny}
     if allow:
         filesystem["allow"] = allow
@@ -867,7 +882,7 @@ def main() -> None:
     if needs_rebuild(p):
         build_profile(p)
 
-    tool_cmd = " ".join(quote(arg) for arg in (tool, *tool_args))
+    tool_cmd = " ".join(quote(arg) for arg in (tool, *TOOL_ARGS.get(tool, []), *tool_args))
     prune_logs(p.logs_dir)
     # -v prints the capability list up front; --log-file keeps its log lines
     # (proxy chatter, mostly) out of the agent's terminal.

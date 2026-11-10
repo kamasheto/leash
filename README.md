@@ -56,7 +56,7 @@ leash --with-git claude                  # let the agent use git this session
 leash --with-net claude                  # let the agent reach any host this session
 ```
 
-leash's own flags go before the tool name. Everything after it is passed through to the tool untouched.
+leash's own flags go before the tool name. Everything after it is passed through to the tool untouched. For `codex`, leash first adds `--no-daemon --sandbox danger-full-access --ask-for-approval on-request`: nono is the sandbox, so codex's own sandbox and daemon are turned off.
 
 | Option | What it does |
 | --- | --- |
@@ -86,7 +86,7 @@ So by default the agent has no git access. You do the commits yourself. If you'd
 
 ## Network access
 
-By default the agent can only reach the LLM APIs it needs to work (api.anthropic.com, api.openai.com and the like), through nono's filtering proxy with its built-in `minimal` network profile. Every other host is blocked, so the agent can't send your code anywhere else or fetch things from the internet. That includes package registries and GitHub, so `npm install`, `pip install` and the like fail inside the sandbox.
+By default the agent can only reach the LLM APIs it needs to work (api.anthropic.com, api.openai.com and the like), through nono's filtering proxy with its built-in `minimal` network profile, plus the few extra hosts some tools need, listed in `NET_ALLOW_DOMAINS` (codex signed in with a ChatGPT account needs `chatgpt.com`). Every other host is blocked, so the agent can't send your code anywhere else or fetch things from the internet. That includes package registries and GitHub, so `npm install`, `pip install` and the like fail inside the sandbox.
 
 Pass `--with-net` to lift the filter for a session. The agent can then reach any host and send it anything it can read.
 
@@ -108,6 +108,7 @@ The settings are constants at the top of `leash.py`.
 | `STATE_DIR` | `".leash-agents"` | Name of the per-project folder where leash keeps generated profiles and absorbed grants (`<tool>.extra.json`). It's added to the project's `.gitignore` and the agent can't read it. Renaming it doesn't move an existing folder. |
 | `IGNORE_FILE` | `".leash"` | Name of the per-project file with deny rules (gitignore syntax). The agent can't read it. Renaming it doesn't rename existing files, so their rules stop applying. |
 | `NET_PROFILE` | `"minimal"` | nono network profile used unless you pass `--with-net`. `minimal` lets the agent reach only the LLM APIs (api.anthropic.com, api.openai.com, ...) and blocks every other host. [Preset Network Profiles](https://nono.sh/docs/cli/features/networking#preset-network-profiles) |
+| `NET_ALLOW_DOMAINS` | `{"codex": ["chatgpt.com"]}` | Extra hosts each tool may reach on top of `NET_PROFILE` (ignored with `--with-net`). codex needs `chatgpt.com` when signed in with a ChatGPT account. |
 
 ## Contributing
 
