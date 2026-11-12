@@ -62,6 +62,39 @@ def test_works_without_project_git_repo(project):
     assert leash.compute_deny_paths(project.paths()) == ["x.env"]
 
 
+def test_nested_leash_files_are_layered(project):
+    project.write(".leash", "*.env\n")
+    project.write("a.env")
+    project.write("sub/.leash", "/local.txt\nsecrets/\n")
+    project.write("sub/local.txt")
+    project.write("local.txt")  # anchored to sub/, so not this one
+    project.write("sub/secrets/key.pem")
+    project.write("sub/deeper/.leash", "*.pem\n")
+    project.write("sub/deeper/x.pem")
+    project.write("sub/b.env")  # root patterns still reach into sub/
+    assert leash.compute_deny_paths(project.paths()) == [
+        "a.env", "sub/b.env", "sub/deeper/x.pem", "sub/local.txt", "sub/secrets",
+    ]
+
+
+def test_nested_leash_cannot_reinclude(project):
+    project.write(".leash", "*.env\n")
+    project.write("sub/.leash", "!*.env\n")
+    project.write("sub/a.env")
+    assert leash.compute_deny_paths(project.paths()) == ["sub/a.env"]
+
+
+def test_find_nested_dirs(project):
+    project.write(".leash")
+    project.write("a/.leash")
+    project.write("b/c/.leash-agents/claude.extra.json", "{}")
+    project.write("d/plain.txt")
+    project.write(".git/x/.leash")
+    project.write(".leash-agents/x/.leash")
+    project.write("node_modules/pkg/.leash")
+    assert leash.find_nested_dirs(project.root) == ["a", "b/c"]
+
+
 # --- build_profile -----------------------------------------------------------
 
 @pytest.mark.parametrize("with_git", [False, True], ids=["default", "with-git"])
@@ -135,6 +168,40 @@ def test_extra_cannot_reopen_protected_paths(project, kind, grant, with_git, kep
     assert fs[kind] == sorted([grant, "$WORKDIR/ok"] if kept else ["$WORKDIR/ok"])
 
 
+def test_nested_rules_files_are_protected(project):
+    project.write("sub/.leash")
+    project.write("other/.leash-agents/claude.extra.json", "{}")
+    project.write("sub/.leash-agents/claude.extra.json",
+                  json.dumps({"allow": ["$WORKDIR/.leash"]}))
+    fs = project.profile()["filesystem"]
+    for path in ("sub/.leash", "sub/.leash-agents", "other/.leash-agents"):
+        assert f"$WORKDIR/{path}" in fs["deny"]
+    assert "$WORKDIR/other/.leash" not in fs["deny"]  # doesn't exist
+    assert "allow" not in fs
+
+
+def test_nested_extra_only_adds_denies(project):
+    project.write("sub/.leash-agents/claude.extra.json", json.dumps({
+        "deny": ["$WORKDIR/x", "/abs/path"],
+        "allow": ["/etc/secret"],
+        "read": ["$WORKDIR/y"],
+        "write": ["/tmp/w"],
+    }))
+    fs = project.profile()["filesystem"]
+    assert "$WORKDIR/sub/x" in fs["deny"]
+    assert "/abs/path" in fs["deny"]
+    assert not {"allow", "read", "write"} & fs.keys()
+
+
+def test_root_grant_wins_over_nested_deny(project):
+    project.write("sub/.leash", "a.env\n")
+    project.write("sub/a.env")
+    project.write(".leash-agents/claude.extra.json", json.dumps({"read": ["$WORKDIR/sub/a.env"]}))
+    fs = project.profile()["filesystem"]
+    assert "$WORKDIR/sub/a.env" not in fs["deny"]
+    assert fs["read"] == ["$WORKDIR/sub/a.env"]
+
+
 def test_gitignore_gets_state_dir_only_in_git_repos(project):
     project.build()
     assert not (project.root / ".gitignore").exists()
@@ -184,6 +251,27 @@ def test_rebuild_lifecycle(project):
     assert not leash.needs_rebuild(p)
     project.write(".leash", "changed\n")
     assert leash.needs_rebuild(p)
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("sub/.leash", "*.env\n"),
+    ("sub/.leash-agents/claude.extra.json", '{"deny": ["/x"]}'),
+])
+def test_nested_changes_trigger_rebuild(project, rel, text):
+    p = project.build()
+    project.write(rel, text)
+    assert leash.needs_rebuild(p)
+    leash.build_profile(p)
+    assert not leash.needs_rebuild(p)
+    project.write(rel, text + "\n")
+    assert leash.needs_rebuild(p)
+
+
+def test_other_tools_nested_extra_does_not_trigger_rebuild(project):
+    project.write("sub/.leash-agents/codex.extra.json", "{}")
+    p = project.build()
+    project.write("sub/.leash-agents/codex.extra.json", '{"deny": ["/x"]}')
+    assert not leash.needs_rebuild(p)
 
 
 def test_toggling_with_git_triggers_rebuild(project):

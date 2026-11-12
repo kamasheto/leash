@@ -77,9 +77,11 @@ secrets/
 
 Commit it, so everyone working on the project gets the same rules.
 
+Subdirectories can have their own `.leash` too, and running leash from a parent directory respects all of them. Each nested `.leash` matches relative to its own directory, the way a nested `.gitignore` does, with one difference: nested files only ever add to what's off limits. A `!pattern` in `sub/.leash` can't re-include something another `.leash` blocks. Denials saved in a subdirectory's `.leash-agents/<tool>.extra.json` (from running leash there) apply as well. Its other grants don't, because the agent could write such a file into any subdirectory and grant itself access. If you need one of those grants from the parent directory, allow it again when nono asks.
+
 A few things are always off limits, whatever `.leash` says:
 
-- `.leash` and `.leash-agents/`, so the agent can't rewrite its own rules.
+- `.leash` and `.leash-agents/`, including the ones in subdirectories, so the agent can't rewrite its own rules.
 - `.git/` and the `git` command. Anything that was ever committed can be read back out of history (think `git show HEAD:.env`), and a writable `.git` lets the agent plant hooks that later run outside the sandbox.
 
 So by default the agent has no git access. You do the commits yourself. If you'd rather let it run git for a session, pass `--with-git`, but know that it reopens both of those holes.
@@ -106,6 +108,7 @@ The settings are constants at the top of `leash.py`.
 |---|---|---|
 | `LOG_RETENTION` | `14` | How many days session logs in `.logs/` are kept. Older ones are deleted at the start of each session. `0` turns logging off and deletes every stored log. |
 | `STATE_DIR` | `".leash-agents"` | Name of the per-project folder where leash keeps generated profiles and absorbed grants (`<tool>.extra.json`). It's added to the project's `.gitignore` and the agent can't read it. Renaming it doesn't move an existing folder. |
+| `NESTED_SKIP_DIRS` | `{"node_modules", ".venv", "target", ...}` | Folders leash doesn't search for nested `.leash` files, so big dependency and build folders don't slow down startup. The root `.leash` still applies inside them. |
 | `IGNORE_FILE` | `".leash"` | Name of the per-project file with deny rules (gitignore syntax). The agent can't read it. Renaming it doesn't rename existing files, so their rules stop applying. |
 | `NET_PROFILE` | `"minimal"` | nono network profile used unless you pass `--with-net`. `minimal` lets the agent reach only the LLM APIs (api.anthropic.com, api.openai.com, ...) and blocks every other host. [Preset Network Profiles](https://nono.sh/docs/cli/features/networking#preset-network-profiles) |
 | `NET_ALLOW_DOMAINS` | `{"codex": ["chatgpt.com"]}` | Extra hosts each tool may reach on top of `NET_PROFILE` (ignored with `--with-net`). codex needs `chatgpt.com` when signed in with a ChatGPT account. |

@@ -27,6 +27,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 MIN_PYTHON = (3, 9)
 if sys.version_info < MIN_PYTHON:
@@ -46,6 +47,16 @@ PROGRESS_DOTS_DELAY = 0.1
 # Per-project deny-list (.gitignore syntax) and leash's per-project state dir.
 IGNORE_FILE = ".leash"
 STATE_DIR = ".leash-agents"
+
+# Directory names never searched for nested .leash / .leash-agents files
+# (dependency, build and cache dirs that can be huge). Skipping one only means
+# a .leash inside it is ignored: the root .leash still applies there, and
+# nested files can only add denials, so this never opens anything up.
+NESTED_SKIP_DIRS = {
+    "node_modules", ".venv", "venv", "__pycache__", ".tox", ".nox",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".gradle", ".next",
+    "target",
+}
 
 # nono network profile (from nono's built-in network-policy.json) set unless
 # --with-net is passed. Outbound traffic then goes through nono's filtering
@@ -529,11 +540,46 @@ def leash_git_dir() -> str:
     return result.stdout.strip()
 
 
-def compute_deny_paths(p: Paths) -> list[str]:
-    """Resolve .leash into concrete project-relative paths to deny, using
-    git's own gitignore-pattern matcher (negation, **, anchoring) instead of
-    reimplementing it. --directory collapses whole ignored directories into a
-    single entry.
+def find_nested_dirs(project_root: Path) -> list[str]:
+    """Project-relative subdirectories (sorted, never the root itself) that
+    hold their own .leash file or .leash-agents/ dir. Their rules are layered
+    on top of the root's, but only ever add denials (see build_profile).
+    Doesn't descend into .git, .leash-agents or NESTED_SKIP_DIRS, or follow
+    symlinks."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(project_root):
+        has_state_dir = STATE_DIR in dirnames
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in (".git", STATE_DIR) and d not in NESTED_SKIP_DIRS
+        )
+        rel = Path(dirpath).relative_to(project_root).as_posix()
+        if rel != "." and (IGNORE_FILE in filenames or has_state_dir):
+            found.append(rel)
+    return sorted(found)
+
+
+def compute_deny_paths(p: Paths, nested: Optional[list[str]] = None) -> list[str]:
+    """Resolve the root .leash, plus every nested one (`nested`, from
+    find_nested_dirs, computed if not given), into concrete project-relative
+    paths to deny. Each nested .leash is matched on its own, relative to its
+    own directory, and its results are added to the root's: unlike nested
+    .gitignore files, a nested .leash can't re-include (`!pattern`) what
+    another .leash denies, so an agent that plants one can't widen access."""
+    if nested is None:
+        nested = find_nested_dirs(p.project_root)
+    deny = list(ignored_paths(p.project_root, p.ignore_path))
+    for rel in nested:
+        ignore_path = p.project_root / rel / IGNORE_FILE
+        deny.extend(f"{rel}/{path}" for path in ignored_paths(p.project_root / rel, ignore_path))
+    return unique_sorted(deny)
+
+
+def ignored_paths(work_tree: Path, ignore_path: Path) -> list[str]:
+    """Paths under `work_tree` (relative to it) matched by `ignore_path`.
+
+    Resolved with git's own gitignore-pattern matcher
+    (negation, **, anchoring) instead of reimplementing it. --directory
+    collapses whole ignored directories into a single entry.
 
     git runs against leash's own git dir with the project as its work tree,
     so the project needn't be a git repo. GIT_INDEX_FILE points at a file
@@ -548,13 +594,13 @@ def compute_deny_paths(p: Paths) -> list[str]:
     contents are all ignored (`src/` next to `src/x.env`) even though the
     directory itself doesn't match. A directory that really matches is listed
     alone, so any directory entry with entries under it is dropped."""
-    if not p.ignore_path.exists():
+    if not ignore_path.is_file():
         return []
     with tempfile.TemporaryDirectory(prefix="leash-index-") as tmp:
         out = run_cmd(
-            f"git -C {quote(str(p.project_root))} --git-dir={quote(leash_git_dir())} "
-            f"--work-tree={quote(str(p.project_root))} ls-files -z --others "
-            f"--directory --ignored --exclude-from={quote(str(p.ignore_path))}",
+            f"git -C {quote(str(work_tree))} --git-dir={quote(leash_git_dir())} "
+            f"--work-tree={quote(str(work_tree))} ls-files -z --others "
+            f"--directory --ignored --exclude-from={quote(str(ignore_path))}",
             check=True, capture_output=True, text=True,
             env={**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")},
         ).stdout
@@ -602,17 +648,28 @@ def hash_or_sentinel(path: Path, sentinel: str) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def hash_state(p: Paths) -> str:
+def hash_state(p: Paths, nested: Optional[list[str]] = None) -> str:
     # This script's hash is included so profiles generated by an older leash
     # (e.g. before ALWAYS_DENY / GIT_COMMAND_POLICY changed) get rebuilt. The git and net modes are included so toggling --with-git or
     # --with-net rebuilds the profile.
-    return "\n".join((
+    # Nested .leash / extra.json files count too, and so does which
+    # subdirectories have them (their .leash and .leash-agents get denied).
+    if nested is None:
+        nested = find_nested_dirs(p.project_root)
+    lines = [
         hash_or_sentinel(p.ignore_path, "no-ignore-file"),
         hash_or_sentinel(Path(__file__).resolve(), "no-script"),
         hash_or_sentinel(p.extra_path, "no-extra-file"),
         "with-git" if p.with_git else "no-git",
         "with-net" if p.with_net else "no-net",
-    ))
+    ]
+    for rel in nested:
+        lines.append(" ".join((
+            rel,
+            hash_or_sentinel(p.project_root / rel / IGNORE_FILE, "no-ignore-file"),
+            hash_or_sentinel(p.project_root / rel / STATE_DIR / f"{p.tool}.extra.json", "no-extra-file"),
+        )))
+    return "\n".join(lines)
 
 
 def needs_rebuild(p: Paths) -> bool:
@@ -655,11 +712,26 @@ def build_profile(p: Paths) -> None:
         run_cmd(f"nono profile schema -o {quote(str(p.schema_path))}", check=True)
 
     extra = load_extra(p.extra_path)
+    nested = find_nested_dirs(p.project_root)
 
-    protected = ALWAYS_DENY if p.with_git else ALWAYS_DENY + GIT_DENY
+    # Nested .leash files and .leash-agents dirs are protected like the
+    # root's, so the agent can't read or rewrite a subdirectory's rules.
+    protected = list(ALWAYS_DENY if p.with_git else ALWAYS_DENY + GIT_DENY)
+    protected.extend(
+        f"{rel}/{name}" for rel in nested for name in ALWAYS_DENY
+        if (p.project_root / rel / name).exists()
+    )
     always_deny = [f"$WORKDIR/{path}" for path in protected]
-    deny_raw = [f"$WORKDIR/{path}" for path in compute_deny_paths(p)]
+    deny_raw = [f"$WORKDIR/{path}" for path in compute_deny_paths(p, nested)]
     deny_raw.extend(extra["deny"])
+    # From a nested .leash-agents/<tool>.extra.json only denies are taken
+    # ($WORKDIR re-anchored at that subdirectory). Its allow/read/write grants
+    # are ignored: the agent can create such a file in any subdirectory it can
+    # write to, so honoring them would let it grant itself access.
+    for rel in nested:
+        for path in load_extra(p.project_root / rel / STATE_DIR / f"{p.tool}.extra.json")["deny"]:
+            deny_raw.append(f"$WORKDIR/{rel}/" + path.removeprefix("$WORKDIR/")
+                            if path.startswith("$WORKDIR/") else path)
 
     # Grants on (or under) an ALWAYS_DENY path are dropped, so nothing in
     # extra.json - hand-edited or absorbed from a save-profile prompt - can
@@ -701,7 +773,7 @@ def build_profile(p: Paths) -> None:
     profile["filesystem"] = filesystem
 
     write_atomic(p.profile_path, json.dumps(profile, indent=2) + "\n")
-    p.hash_path.write_text(hash_state(p))
+    p.hash_path.write_text(hash_state(p, nested))
 
     result = run_cmd(f"nono profile validate {quote(str(p.profile_path))}")
     if result.returncode != 0:
