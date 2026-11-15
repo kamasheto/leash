@@ -237,5 +237,6 @@ def test_codex_reaches_chatgpt(repo):
     if not profile_exists(base):
         pytest.skip(f"nono profile '{base}' is not installed")
     assert host_verdict(build(repo, tool="codex"), "chatgpt.com") == "ALLOWED"
+    assert host_verdict(build(repo, tool="codex"), "auth.openai.com") == "ALLOWED"
     assert host_verdict(build(repo, tool="codex"), "example.com") == "DENIED"
     assert host_verdict(build(repo), "chatgpt.com") == "DENIED"

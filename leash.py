@@ -67,8 +67,9 @@ NET_PROFILE = "minimal"
 
 # Extra hosts each tool needs on top of NET_PROFILE (added as
 # network.allow_domain, so --with-net makes them moot). codex signed in with a
-# ChatGPT account talks to chatgpt.com, not api.openai.com.
-NET_ALLOW_DOMAINS = {"codex": ["chatgpt.com"]}
+# ChatGPT account talks to chatgpt.com, not api.openai.com, and refreshes its
+# login token at auth.openai.com (without it, an expired token fails with a 401).
+NET_ALLOW_DOMAINS = {"codex": ["chatgpt.com", "auth.openai.com"]}
 
 # Repo-relative paths denied in every generated profile, regardless of .leash
 # or .leash-agents/<tool>.extra.json - no absorbed grant can re-open them:
