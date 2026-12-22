@@ -84,9 +84,11 @@ def repo(project, monkeypatch):
     return project
 
 
-def build(repo, tool: str = BASE, with_git: bool = False, with_net: bool = False) -> Path:
+def build(repo, tool: str = BASE, with_git: bool = False, with_net: bool = False,
+          toolchains: tuple = ()) -> Path:
     # build_profile also runs `nono profile validate`, and dies if it fails.
-    return repo.build(tool=tool, with_git=with_git, with_net=with_net).profile_path
+    return repo.build(tool=tool, with_git=with_git, with_net=with_net,
+                      toolchains=toolchains).profile_path
 
 
 def sandboxed(repo, profile: Path, *cmd: str) -> subprocess.CompletedProcess:
@@ -181,7 +183,7 @@ class TestDefaultMode:
         assert sandboxed(repo, profile, "sh", "-c", "exit 7").returncode == 7
 
 
-# --- --with-git mode ---------------------------------------------------------
+# --- --with git mode ---------------------------------------------------------
 
 class TestWithGitMode:
     @pytest.fixture
@@ -202,7 +204,7 @@ class TestWithGitMode:
         assert_denied(repo, profile, rel)
 
     def test_committed_secret_leaks_through_history(self, repo, profile):
-        # The documented trade-off of --with-git. If this starts failing,
+        # The documented trade-off of --with git. If this starts failing,
         # nono (or leash) closed the gap and the docs should be updated.
         result = sandboxed(repo, profile, "git", "show", "HEAD:secret.env")
         assert result.returncode == 0, result.stderr
@@ -229,6 +231,23 @@ def test_llm_apis_are_reachable(repo, host, with_net):
                          ids=["default", "with-net"])
 def test_other_hosts_only_with_net(repo, host, with_net, verdict):
     assert host_verdict(build(repo, with_net=with_net), host) == verdict
+
+
+def path_verdict(profile: Path, path: str, op: str) -> str:
+    result = nono("why", "--profile", str(profile), "--path", path, "--op", op)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split()[0]  # ALLOWED or DENIED
+
+
+@pytest.mark.parametrize("toolchains, verdict", [((), "DENIED"), (("bun",), "ALLOWED")],
+                         ids=["default", "with-bun"])
+def test_bun_toolchain(repo, toolchains, verdict):
+    profile = build(repo, toolchains=toolchains)
+    home = Path.home()
+    assert path_verdict(profile, str(home / ".bun/bin/bun"), "read") == verdict
+    assert path_verdict(profile, str(home / ".bun/install/cache"), "readwrite") == verdict
+    assert host_verdict(profile, "registry.npmjs.org") == verdict
+    assert host_verdict(profile, "example.com") == "DENIED"
 
 
 def test_codex_reaches_chatgpt(repo):

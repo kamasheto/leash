@@ -52,16 +52,19 @@ Run it from your project root:
 leash claude
 leash codex
 leash claude -p "fix the failing test"   # arguments go straight to the tool
-leash --with-git claude                  # let the agent use git this session
-leash --with-net claude                  # let the agent reach any host this session
+leash --with git claude                  # let the agent use git this session
+leash --with net claude                  # let the agent reach any host this session
+leash --with bun,git claude              # let the agent use bun and git this session
 ```
 
 leash's own flags go before the tool name. Everything after it is passed through to the tool untouched. For `codex`, leash first adds `--no-daemon --sandbox danger-full-access --ask-for-approval on-request`: nono is the sandbox, so codex's own sandbox and daemon are turned off.
 
 | Option | What it does |
 | --- | --- |
-| `--with-git` | Lets the agent run `git` and read `.git/` for this session. Off by default, see [below](#keeping-things-out-leash) for why. |
-| `--with-net` | Lifts the network filter for this session, so the agent can reach any host. Off by default, see [below](#network-access). |
+| `--with <names>` | Comma-separated list of what to allow for this session, e.g. `--with bun,git`. Can be repeated. Names: |
+| `--with git` | Lets the agent run `git` and read `.git/`. Off by default, see [below](#keeping-things-out-leash) for why. |
+| `--with net` | Lifts the network filter, so the agent can reach any host. Off by default, see [below](#network-access). |
+| `--with <toolchain>` | Opens up only the paths and hosts that toolchain needs, from `TOOLCHAINS` (e.g. `bun`). See [Configuration](#configuration). |
 | `--verbose` | For `install`, `update` and `uninstall`: show the output of the commands they run. |
 | `-h`, `--help` | Show usage |
 
@@ -84,13 +87,15 @@ A few things are always off limits, whatever `.leash` says:
 - `.leash` and `.leash-agents/`, including the ones in subdirectories, so the agent can't rewrite its own rules.
 - `.git/` and the `git` command. Anything that was ever committed can be read back out of history (think `git show HEAD:.env`), and a writable `.git` lets the agent plant hooks that later run outside the sandbox.
 
-So by default the agent has no git access. You do the commits yourself. If you'd rather let it run git for a session, pass `--with-git`, but know that it reopens both of those holes.
+So by default the agent has no git access. You do the commits yourself. If you'd rather let it run git for a session, pass `--with git`, but know that it reopens both of those holes.
 
 ## Network access
 
 By default the agent can only reach the LLM APIs it needs to work (api.anthropic.com, api.openai.com and the like), through nono's filtering proxy with its built-in `minimal` network profile, plus the few extra hosts some tools need, listed in `NET_ALLOW_DOMAINS` (codex signed in with a ChatGPT account needs `chatgpt.com`, plus `auth.openai.com` to refresh its login). Every other host is blocked, so the agent can't send your code anywhere else or fetch things from the internet. That includes package registries and GitHub, so `npm install`, `pip install` and the like fail inside the sandbox.
 
-Pass `--with-net` to lift the filter for a session. The agent can then reach any host and send it anything it can read.
+Pass `--with net` to lift the filter for a session. The agent can then reach any host and send it anything it can read.
+
+For package managers there's a narrower option: `--with bun` lets the agent run bun, write to its cache and reach the npm registry, and nothing else. The toolchains it knows are listed in `TOOLCHAINS` (see [Configuration](#configuration)), and adding your own is a few lines.
 
 ## nono's save prompt
 
@@ -110,8 +115,9 @@ The settings are constants at the top of `leash.py`.
 | `STATE_DIR` | `".leash-agents"` | Name of the per-project folder where leash keeps generated profiles and absorbed grants (`<tool>.extra.json`). It's added to the project's `.gitignore` and the agent can't read it. Renaming it doesn't move an existing folder. |
 | `NESTED_SKIP_DIRS` | `{"node_modules", ".venv", "target", ...}` | Folders leash doesn't search for nested `.leash` files, so big dependency and build folders don't slow down startup. The root `.leash` still applies inside them. |
 | `IGNORE_FILE` | `".leash"` | Name of the per-project file with deny rules (gitignore syntax). The agent can't read it. Renaming it doesn't rename existing files, so their rules stop applying. |
-| `NET_PROFILE` | `"minimal"` | nono network profile used unless you pass `--with-net`. `minimal` lets the agent reach only the LLM APIs (api.anthropic.com, api.openai.com, ...) and blocks every other host. [Preset Network Profiles](https://nono.sh/docs/cli/features/networking#preset-network-profiles) |
-| `NET_ALLOW_DOMAINS` | `{"codex": ["chatgpt.com", "auth.openai.com"]}` | Extra hosts each tool may reach on top of `NET_PROFILE` (ignored with `--with-net`). codex needs `chatgpt.com` when signed in with a ChatGPT account, and `auth.openai.com` to refresh that login. |
+| `NET_PROFILE` | `"minimal"` | nono network profile used unless you pass `--with net`. `minimal` lets the agent reach only the LLM APIs (api.anthropic.com, api.openai.com, ...) and blocks every other host. [Preset Network Profiles](https://nono.sh/docs/cli/features/networking#preset-network-profiles) |
+| `NET_ALLOW_DOMAINS` | `{"codex": ["chatgpt.com", "auth.openai.com"]}` | Extra hosts each tool may reach on top of `NET_PROFILE` (ignored with `--with net`). codex needs `chatgpt.com` when signed in with a ChatGPT account, and `auth.openai.com` to refresh that login. |
+| `TOOLCHAINS` | `{"bun": {...}}` | Toolchains you can enable per session with `--with <name>`. Each entry lists the paths to grant (`read`, `allow` for read+write, `write`, the same as in `extra.json`, `$HOME` works) and the hosts to allow (`allow_domain`, ignored with `--with net`). `bun` reads `~/.bun/bin`, writes `~/.bun/install/cache` and reaches `registry.npmjs.org`. `git` and `net` are reserved names. |
 
 ## Contributing
 
@@ -124,7 +130,7 @@ uv run pytest                        # everything
 uv run pytest -m "not integration"   # skip the ones that need nono
 ```
 
-CI doesn't have nono, so run the integration tests locally if your change affects what the sandbox allows. Anything that loosens the always-denied rules should be opt-in, like `--with-git` and `--with-net`.
+CI doesn't have nono, so run the integration tests locally if your change affects what the sandbox allows. Anything that loosens the always-denied rules should be opt-in, like `--with git` and `--with net`.
 
 See [AGENTS.md](AGENTS.md) for how the code is laid out.
 

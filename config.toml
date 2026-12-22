@@ -9,7 +9,7 @@ STATE_DIR = ".leash-agents"
 IGNORE_FILE = ".leash"
 
 # nono network profile (from nono's built-in network-policy.json) set unless
-# --with-net is passed. Outbound traffic then goes through nono's filtering
+# --with net is passed. Outbound traffic then goes through nono's filtering
 # proxy: `minimal` allows the LLM APIs (api.anthropic.com, api.openai.com, ...)
 # so the agent still works, and denies every other host. `network.block`
 # would also cut the agent off from its own API.

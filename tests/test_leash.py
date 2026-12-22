@@ -123,6 +123,47 @@ def test_codex_gets_its_extra_domains(project):
     assert "network" not in project.profile(tool="codex", with_net=True)
 
 
+FAKE_TOOLCHAINS = {
+    "tc": {"read": ["$HOME/.tc/bin"], "allow": ["$HOME/.tc/cache"],
+           "write": ["$WORKDIR/.leash-agents/x"], "allow_domain": ["registry.example"]},
+    "tc2": {"allow_domain": ["registry.example", "other.example"]},
+}
+
+
+def test_toolchain_grants_and_domains(project, monkeypatch):
+    monkeypatch.setattr(leash, "TOOLCHAINS", FAKE_TOOLCHAINS)
+    profile = project.profile(tool="codex", toolchains=("tc2", "tc"))
+    fs = profile["filesystem"]
+    assert fs["read"] == ["$HOME/.tc/bin"]
+    assert fs["allow"] == ["$HOME/.tc/cache"]
+    assert "write" not in fs  # grants on protected paths are dropped
+    # The tool's own hosts come first; duplicates are merged.
+    assert profile["network"]["allow_domain"] == [
+        *leash.NET_ALLOW_DOMAINS["codex"], "registry.example", "other.example"]
+
+
+def test_toolchain_domains_moot_with_net(project, monkeypatch):
+    monkeypatch.setattr(leash, "TOOLCHAINS", FAKE_TOOLCHAINS)
+    profile = project.profile(with_net=True, toolchains=("tc",))
+    assert "network" not in profile
+    assert profile["filesystem"]["read"] == ["$HOME/.tc/bin"]
+
+
+def test_bun_toolchain_is_defined():
+    assert set(leash.TOOLCHAINS["bun"]) <= {"read", "allow", "write", "allow_domain"}
+    assert not {"git", "net"} & set(leash.TOOLCHAINS)  # reserved in --with
+
+
+def test_toggling_toolchains_triggers_rebuild(project, monkeypatch):
+    monkeypatch.setattr(leash, "TOOLCHAINS", FAKE_TOOLCHAINS)
+    project.build()
+    assert leash.needs_rebuild(project.paths(toolchains=("tc",)))
+    project.build(toolchains=("tc", "tc2"))
+    # Order and repeats don't matter.
+    assert not leash.needs_rebuild(project.paths(toolchains=("tc2", "tc", "tc")))
+    assert leash.needs_rebuild(project.paths())
+
+
 def test_profile_metadata(project):
     profile = project.profile(tool="codex")
     assert profile["extends"] == "nolabs-ai/codex"
@@ -373,9 +414,14 @@ def run_main(project, monkeypatch, capsys):
 
 @pytest.mark.parametrize("argv, code, stream, text", [
     pytest.param([], 0, "out", "usage: leash", id="no-args"),
-    pytest.param(["--help"], 0, "out", "--with-git", id="help"),
-    pytest.param(["--help"], 0, "out", "--with-net", id="help-net"),
+    pytest.param(["--with-git", "claude"], 1, "err", "use --with git instead", id="with-git-removed"),
+    pytest.param(["--with-net", "claude"], 1, "err", "use --with net instead", id="with-net-removed"),
     pytest.param(["--bogus", "claude"], 1, "err", "unknown option '--bogus'", id="unknown-flag"),
+    pytest.param(["--help"], 0, "out", "--with <names>", id="help-with"),
+    pytest.param(["--with", "bnu", "claude"], 1, "err", "unknown --with name 'bnu'", id="with-typo"),
+    pytest.param(["--with=bun,", "claude"], 1, "err", "unknown --with name ''", id="with-empty"),
+    pytest.param(["--with"], 1, "err", "--with needs", id="with-missing"),
+    pytest.param(["--with", "git", "install"], 1, "err", "--with doesn't apply to 'install'", id="with-install"),
 ])
 def test_arg_handling(run_main, argv, code, stream, text):
     got_code, out, err = run_main(*argv)
@@ -384,12 +430,12 @@ def test_arg_handling(run_main, argv, code, stream, text):
 
 
 def test_runs_tool_through_nono_and_passes_args(project, run_main, fake_nono):
-    code, _, _ = run_main("claude", "--with-git", "-p", "hi there")
+    code, _, _ = run_main("claude", "--with", "git", "-p", "hi there")
     assert code == 0
     run = [c for c in fake_nono.calls if c.startswith("nono run ")]
     assert len(run) == 1
     # Flags after the tool name belong to the tool, not to leash.
-    assert run[0].endswith("-- claude --with-git -p 'hi there'")
+    assert run[0].endswith("-- claude --with git -p 'hi there'")
     profile = json.loads(project.paths().profile_path.read_text())
     assert "command_policies" in profile
 
@@ -403,22 +449,37 @@ def test_codex_gets_its_sandbox_turned_off(project, run_main, fake_nono, monkeyp
         "-- codex --no-daemon --sandbox danger-full-access --ask-for-approval on-request -m o3")
 
 
-def test_with_git_flag_before_tool(project, run_main):
-    code, _, err = run_main("--with-git", "claude")
+def test_with_git_before_tool(project, run_main):
+    code, _, err = run_main("--with", "git", "claude")
     assert code == 0
-    assert "--with-git" in err  # warning printed
+    assert "--with git" in err  # warning printed
     profile = json.loads(project.paths().profile_path.read_text())
     assert "command_policies" not in profile
     assert "network" in profile
 
 
-def test_with_net_flag_before_tool(project, run_main):
-    code, _, err = run_main("--with-net", "claude")
+def test_with_net_before_tool(project, run_main):
+    code, _, err = run_main("--with", "net", "claude")
     assert code == 0
-    assert "--with-net" in err  # warning printed
+    assert "--with net" in err  # warning printed
     profile = json.loads(project.paths().profile_path.read_text())
     assert "network" not in profile
     assert "command_policies" in profile
+
+
+@pytest.mark.parametrize("argv", [
+    ["--with", "bun,git,net", "claude"],
+    ["--with=bun,git,net", "claude"],
+    ["--with", "git", "--with=net", "--with", "bun", "claude"],
+], ids=["list", "equals", "repeated"])
+def test_with_names(project, run_main, argv):
+    code, _, err = run_main(*argv)
+    assert code == 0, err
+    assert "--with git" in err and "--with net" in err and "--with bun" in err
+    profile = json.loads(project.paths().profile_path.read_text())
+    assert "command_policies" not in profile
+    assert "network" not in profile
+    assert profile["filesystem"]["read"] == leash.TOOLCHAINS["bun"]["read"]
 
 
 @pytest.mark.parametrize("retention, to_devnull", [(14, False), (0, True)])

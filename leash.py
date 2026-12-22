@@ -6,11 +6,14 @@ The only external dependencies are `git` and `nono`.
 
 By default every generated profile also denies the agent `.git/` and the
 `git` command outright (see GIT_DENY / GIT_COMMAND_POLICY).
-Pass --with-git to opt out of that for a session.
+Pass --with git to opt out of that for a session.
 
 Network access is limited by default: only the LLM APIs the agent itself
 needs are reachable, so it can't send project files anywhere else.
-Pass --with-net to lift that for a session.
+Pass --with net to lift that for a session.
+
+Toolchains such as bun get the paths and hosts they need with --with <name>
+(see TOOLCHAINS); --with takes a comma-separated list, e.g. --with bun,git.
 
 Install: ./cli install
 """
@@ -59,24 +62,39 @@ NESTED_SKIP_DIRS = {
 }
 
 # nono network profile (from nono's built-in network-policy.json) set unless
-# --with-net is passed. Outbound traffic then goes through nono's filtering
+# --with net is passed. Outbound traffic then goes through nono's filtering
 # proxy: `minimal` allows the LLM APIs (api.anthropic.com, api.openai.com, ...)
 # so the agent still works, and denies every other host. `network.block`
 # would also cut the agent off from its own API.
 NET_PROFILE = "minimal"
 
 # Extra hosts each tool needs on top of NET_PROFILE (added as
-# network.allow_domain, so --with-net makes them moot). codex signed in with a
+# network.allow_domain, so --with net makes them moot). codex signed in with a
 # ChatGPT account talks to chatgpt.com, not api.openai.com, and refreshes its
 # login token at auth.openai.com (without it, an expired token fails with a 401).
 NET_ALLOW_DOMAINS = {"codex": ["chatgpt.com", "auth.openai.com"]}
+
+# Toolchains the agent may use, enabled per session with --with <name>
+# (comma-separated, e.g. --with bun,git). Each one adds filesystem grants
+# (read / allow = read+write / write, like extra.json) and allowed hosts
+# (network.allow_domain, moot with --with net). Grants on leash's protected
+# paths are dropped as usual. "git" and "net" are reserved: --with git lifts
+# the git protections (GIT_DENY / GIT_COMMAND_POLICY), --with net the network
+# filter (NET_PROFILE).
+TOOLCHAINS = {
+    "bun": {
+        "read": ["$HOME/.bun/bin"],
+        "allow": ["$HOME/.bun/install/cache"],
+        "allow_domain": ["registry.npmjs.org"],
+    },
+}
 
 # Repo-relative paths denied in every generated profile, regardless of .leash
 # or .leash-agents/<tool>.extra.json - no absorbed grant can re-open them:
 #   .leash / .leash-agents  so the agent can't read or rewrite its own rules
 ALWAYS_DENY = (IGNORE_FILE, STATE_DIR)
 
-# Added to ALWAYS_DENY unless --with-git is passed:
+# Added to ALWAYS_DENY unless --with git is passed:
 #   .git  so committed copies of denied files can't be read from the object
 #         database, and so the agent can't plant hooks or .git/config
 #         (core.fsmonitor, aliases, filter drivers, ...) that later run
@@ -84,7 +102,7 @@ ALWAYS_DENY = (IGNORE_FILE, STATE_DIR)
 GIT_DENY = (".git",)
 
 # nono tool-sandbox policy blocking every `git` invocation made through PATH,
-# set unless --with-git is passed. Denying .git alone already stops git from
+# set unless --with git is passed. Denying .git alone already stops git from
 # reading the repo; this makes the failure explicit ("tool-sandbox denied
 # git") instead of a confusing permission error. The catch-all deny rule is
 # evaluated before any allow rule, so a base profile can't widen it.
@@ -116,11 +134,13 @@ quote = shlex.quote  # for dropping a variable into a run_cmd() command string
 # ---------------------------------------------------------------------------
 
 class Paths:
-    def __init__(self, tool: str, project_root: Path, with_git: bool, with_net: bool):
+    def __init__(self, tool: str, project_root: Path, with_git: bool, with_net: bool,
+                 toolchains: tuple = ()):
         self.tool = tool
         self.project_root = project_root
         self.with_git = with_git
         self.with_net = with_net
+        self.toolchains = tuple(sorted(set(toolchains)))
         self.ignore_path = project_root / IGNORE_FILE
         self.profile_path = project_root / STATE_DIR / f"{tool}.profile.json"
         self.hash_path = project_root / STATE_DIR / f"{tool}.ignore.sha256"
@@ -158,7 +178,7 @@ def die(message: str) -> None:
 
 
 def usage() -> None:
-    print("""usage: leash [--with-git] [--with-net] <tool> [args...]
+    print("""usage: leash [--with <names>] <tool> [args...]
        leash [--verbose] install|update|uninstall
 
 Runs <tool> (e.g. claude, codex) sandboxed with nono, scoped to this
@@ -167,20 +187,22 @@ specific files/dirs. Requires a nono profile named <tool> to extend
 (see: nono profile list).
 
 options (must come before <tool>):
-  --with-git  allow git in this session/profile
-  --with-net  allow network access beyond the agent's own API in this
-              session/profile
-  --verbose   install/update/uninstall: show the output of the commands
-              they run (hidden by default unless a command fails)
+  --with <names>  comma-separated list of what to allow this session:
+                    git  let the agent use git and read .git/
+                    net  allow network access beyond the agent's own API
+                    {toolchains}  toolchain paths and hosts (see TOOLCHAINS)
+  --verbose       install/update/uninstall: show the output of the commands
+                  they run (hidden by default unless a command fails)
 
 examples:
   leash claude
-  leash --with-git claude --resume
-  leash --with-net claude
+  leash --with git claude --resume
+  leash --with net claude
+  leash --with bun,git claude
   leash codex
   leash install
   leash update
-  leash uninstall""")
+  leash uninstall""".replace("{toolchains}", ", ".join(sorted(TOOLCHAINS)) or "(none defined)"))
 
 
 def require_cmd(name: str) -> None:
@@ -651,8 +673,8 @@ def hash_or_sentinel(path: Path, sentinel: str) -> str:
 
 def hash_state(p: Paths, nested: Optional[list[str]] = None) -> str:
     # This script's hash is included so profiles generated by an older leash
-    # (e.g. before ALWAYS_DENY / GIT_COMMAND_POLICY changed) get rebuilt. The git and net modes are included so toggling --with-git or
-    # --with-net rebuilds the profile.
+    # (e.g. before ALWAYS_DENY / GIT_COMMAND_POLICY changed) get rebuilt. The git and net modes
+    # and toolchains are included so changing --with rebuilds the profile.
     # Nested .leash / extra.json files count too, and so does which
     # subdirectories have them (their .leash and .leash-agents get denied).
     if nested is None:
@@ -663,6 +685,7 @@ def hash_state(p: Paths, nested: Optional[list[str]] = None) -> str:
         hash_or_sentinel(p.extra_path, "no-extra-file"),
         "with-git" if p.with_git else "no-git",
         "with-net" if p.with_net else "no-net",
+        "toolchains: " + ",".join(p.toolchains),
     ]
     for rel in nested:
         lines.append(" ".join((
@@ -713,6 +736,11 @@ def build_profile(p: Paths) -> None:
         run_cmd(f"nono profile schema -o {quote(str(p.schema_path))}", check=True)
 
     extra = load_extra(p.extra_path)
+    # --with toolchains add their grants alongside extra.json's (same
+    # protected-path filtering below).
+    for name in p.toolchains:
+        for kind in ("read", "allow", "write"):
+            extra[kind] = extra[kind] + TOOLCHAINS[name].get(kind, [])
     nested = find_nested_dirs(p.project_root)
 
     # Nested .leash files and .leash-agents dirs are protected like the
@@ -762,8 +790,11 @@ def build_profile(p: Paths) -> None:
         profile["command_policies"] = GIT_COMMAND_POLICY
     if not p.with_net:
         profile["network"] = {"network_profile": NET_PROFILE}
-        if NET_ALLOW_DOMAINS.get(p.tool):
-            profile["network"]["allow_domain"] = NET_ALLOW_DOMAINS[p.tool]
+        domains = list(NET_ALLOW_DOMAINS.get(p.tool, []))
+        for name in p.toolchains:
+            domains.extend(TOOLCHAINS[name].get("allow_domain", []))
+        if domains:
+            profile["network"]["allow_domain"] = list(dict.fromkeys(domains))
     filesystem = {"deny": deny}
     if allow:
         filesystem["allow"] = allow
@@ -906,12 +937,29 @@ def main() -> None:
     # leash's own flags come before the tool name; everything after it is
     # passed through to the tool untouched.
     with_git = with_net = verbose = False
+    toolchains: list[str] = []
     while args and args[0].startswith("-"):
         flag = args.pop(0)
-        if flag == "--with-git":
-            with_git = True
-        elif flag == "--with-net":
-            with_net = True
+        if flag == "--with" or flag.startswith("--with="):
+            if flag == "--with":
+                if not args:
+                    die("--with needs a comma-separated list of names (e.g. --with bun,git)")
+                value = args.pop(0)
+            else:
+                value = flag[len("--with="):]
+            for name in value.split(","):
+                name = name.strip()
+                if name == "git":
+                    with_git = True
+                elif name == "net":
+                    with_net = True
+                elif name in TOOLCHAINS:
+                    toolchains.append(name)
+                else:
+                    known = ", ".join(["git", "net", *sorted(TOOLCHAINS)])
+                    die(f"unknown --with name '{name}' (known: {known})")
+        elif flag in ("--with-git", "--with-net"):
+            die(f"{flag} is gone: use --with {flag[len('--with-'):]} instead")
         elif flag == "--verbose":
             verbose = True
         elif flag in ("-h", "--help"):
@@ -927,6 +975,8 @@ def main() -> None:
 
     subcommands = {"install": run_install, "update": run_update, "uninstall": run_uninstall}
     if tool in subcommands:
+        if with_git or with_net or toolchains:
+            die(f"--with doesn't apply to '{tool}'")
         if tool_args:
             die(f"'{tool}' takes no arguments (leash options go before it; see 'leash --help')")
         # install.sh shows its own copy (with its own re-run command) first.
@@ -943,14 +993,19 @@ def main() -> None:
     require_cmd(tool)
 
     project_root = Path.cwd()
-    p = Paths(tool=tool, project_root=project_root, with_git=with_git, with_net=with_net)
+    p = Paths(tool=tool, project_root=project_root, with_git=with_git, with_net=with_net,
+              toolchains=tuple(toolchains))
 
     if with_git:
-        print("leash: --with-git: the agent can use git and read .git/, including "
+        print("leash: --with git: the agent can use git and read .git/, including "
               "committed copies of files denied by .leash", file=sys.stderr)
     if with_net:
-        print("leash: --with-net: the agent can reach any host, so it can send "
+        print("leash: --with net: the agent can reach any host, so it can send "
               "anything it can read anywhere", file=sys.stderr)
+
+    if p.toolchains:
+        print(f"leash: --with {','.join(p.toolchains)}: the agent can use these toolchains' "
+              "paths and hosts (see TOOLCHAINS)", file=sys.stderr)
 
     if needs_rebuild(p):
         build_profile(p)
